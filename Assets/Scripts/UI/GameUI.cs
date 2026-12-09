@@ -15,7 +15,7 @@ public class GameUI : MonoBehaviour
     public static bool Paused { get; private set; }
     public const string TitleScene = "Title";
 
-    RectTransform canvasRt, invWindow, relicPanel, tooltip, ghost, intakeZone, pauseRoot, settingsWindow, floorWindow;
+    RectTransform canvasRt, invWindow, relicPanel, tooltip, ghost, intakeZone, pauseRoot, settingsWindow;
     Text tooltipText, oddsText, toastText, resultName;
     Button craftButton;
     SlotView[] invSlots, relicSlots, equipSlots;
@@ -30,7 +30,9 @@ public class GameUI : MonoBehaviour
     Text relicTabText;
     const float RelicShownX = -20f, RelicHiddenX = 380f, RelicY = -60f; // 숨기면 패널 폭만큼 화면 밖으로
     readonly List<RectTransform> openWindows = new List<RectTransform>();
-    readonly float[] gradeOdds = new float[4], catOdds = new float[3];
+    public bool AnyWindowOpen => openWindows.Count > 0;
+    public RectTransform CanvasRt => canvasRt;
+    readonly float[] gradeOdds = new float[5], catOdds = new float[3];
 
     static readonly Color SlotBg = new Color(0.18f, 0.17f, 0.2f, 1f);
 
@@ -44,8 +46,9 @@ public class GameUI : MonoBehaviour
         BuildHud();
         BuildRelicPanel();
         MinimapUI.Create(canvasRt);
+        ShopUI.Create(canvasRt);
+        LootWindow.Create(canvasRt);
         BuildInventory();
-        BuildFloorSelect();
         BuildPauseMenu();
         settingsWindow = SettingsWindow(canvasRt, () => Close(settingsWindow));
         settingsWindow.gameObject.SetActive(false);
@@ -57,6 +60,7 @@ public class GameUI : MonoBehaviour
         Inventory.Instance.Changed += Refresh;
         Relic.Instance.Changed += Refresh;
         Relic.Instance.Crafted += OnCrafted;
+        Relic.Instance.PaperRead += OnPaperRead;
         if (PlayerStats.Instance) PlayerStats.Instance.Changed += RefreshHud;
         Refresh();
     }
@@ -79,6 +83,15 @@ public class GameUI : MonoBehaviour
             else if (!Paused)
             {
                 if (kb.iKey.wasPressedThisFrame) { if (invWindow.gameObject.activeSelf) Close(invWindow); else Open(invWindow); }
+                // M: 던전 지도
+                if (kb.mKey.wasPressedThisFrame && MinimapUI.Instance) MinimapUI.Instance.Toggle();
+                // Tab: 인벤토리와 유물 창을 함께 열고 닫는다
+                if (kb.tabKey.wasPressedThisFrame)
+                {
+                    bool open = !invWindow.gameObject.activeSelf;
+                    if (open) Open(invWindow); else Close(invWindow);
+                    if (Relic.Instance.unlocked && relicHidden == open) ToggleRelicPanel();
+                }
                 // 테스트용: F1으로 전리품 지급
                 if (kb.f1Key.wasPressedThisFrame && Relic.Instance.unlocked) GiveTestLoot();
             }
@@ -191,7 +204,7 @@ public class GameUI : MonoBehaviour
                 relic.ReturnToInventory(dragSource.index);
                 break;
             case (SlotView.Kind.Inventory, SlotView.Kind.Equip):
-                if (Inventory.EquipIndex(dragSource.Item.def.category) == target.index) Inventory.Instance.Equip(dragSource.index);
+                if (Inventory.EquipIndex(dragSource.Item.def) == target.index) TryEquip(dragSource.index);
                 else Toast("이 칸에는 장착할 수 없습니다.", Color.white);
                 break;
             case (SlotView.Kind.Equip, SlotView.Kind.Inventory):
@@ -204,13 +217,19 @@ public class GameUI : MonoBehaviour
     public void DoubleClick(SlotView s)
     {
         if (s.Item == null) return;
-        if (s.kind == SlotView.Kind.Inventory && Inventory.EquipIndex(s.Item.def.category) >= 0)
+        if (s.kind == SlotView.Kind.Inventory && Inventory.EquipIndex(s.Item.def) >= 0)
         {
-            Inventory.Instance.Equip(s.index);
+            TryEquip(s.index);
             Hover(null);
         }
         else if (s.kind == SlotView.Kind.Equip && !Inventory.Instance.Unequip(s.index))
             Toast("인벤토리가 가득 찼습니다.", Color.white);
+    }
+
+    void TryEquip(int invIndex)
+    {
+        var err = Inventory.Instance.Equip(invIndex);
+        if (!string.IsNullOrEmpty(err)) Toast(err, Color.white);
     }
 
     // 흡입구 영역(칸 사이 빈 곳 포함)에 떨어뜨리면 빈 칸에 넣는다
@@ -257,10 +276,20 @@ public class GameUI : MonoBehaviour
         resultName.text = relic.lastResult != null ? relic.lastResult.DisplayName : "";
         resultName.color = relic.lastResult != null ? ItemDatabase.GradeColor(relic.lastResult.grade) : Color.white;
 
+        if (!relic.oddsKnown)
+        {
+            // 아직 사용법을 모른다: 확률표를 전부 ??? 로 가린다
+            oddsText.text = "<b>???</b>\n<color=#888888>???  ???  ???\n???  ???</color>\n<b>???</b>\n<color=#888888>???   ???   ???</color>";
+            craftButton.interactable = relic.HasInput;
+            return;
+        }
         relic.GetOdds(gradeOdds, catOdds);
         var sb = new System.Text.StringBuilder("<b>등급 확률</b>\n");
-        for (int g = 0; g < 4; g++)
+        for (int g = 0; g < gradeOdds.Length; g++)
+        {
+            if (g == 3) sb.Append('\n'); // 다섯 등급은 한 줄에 안 들어가서 일반·고급·희귀 / 유니크·레전더리로 나눈다
             sb.Append($"<color=#{ColorUtility.ToHtmlStringRGB(ItemDatabase.GradeColor((Grade)g))}>{ItemDatabase.GradeName((Grade)g)} {gradeOdds[g] * 100f:0.#}%</color>  ");
+        }
         sb.Append($"\n<b>종류 확률</b>\n무기 {catOdds[0] * 100f:0.#}%   방어구 {catOdds[1] * 100f:0.#}%   장신구 {catOdds[2] * 100f:0.#}%");
         oddsText.text = sb.ToString();
         craftButton.interactable = relic.HasInput;
@@ -297,6 +326,17 @@ public class GameUI : MonoBehaviour
     }
 
     void OnCrafted(ItemStack s) => Toast($"{s.DisplayName} 생성!", ItemDatabase.GradeColor(s.grade));
+
+    void OnPaperRead()
+    {
+        Toast("종이의 문자가 읽을 수 있는 표로 바뀌었다!", new Color(1f, 0.92f, 0.6f));
+        ShowTutorial("유물 사용법",
+            "종이에 적혀 있던 이상한 문자가 유물을 거치자 읽을 수 있는 표로 바뀌었다.\n\n" +
+            "· 흡입구에 아이템을 최대 3개 넣고 [생성]을 누르면 새 장비가 나온다.\n" +
+            "· 가치가 높은 재료를 넣을수록 좋은 등급이 나올 확률이 오른다.\n" +
+            "· 날카로운 재료는 무기, 단단한 재료는 방어구, 마력이 깃든 재료는 장신구 쪽으로 기운다.\n" +
+            "· 이제 유물 패널에 등급·종류 확률이 보인다.");
+    }
 
     public void Toast(string msg, Color color)
     {
@@ -347,7 +387,7 @@ public class GameUI : MonoBehaviour
         const int cols = 6, rows = 4; const float cell = 72, pad = 20, equipRow = 100;
         float w = cols * cell + pad * 2, h = rows * cell + 68 + pad + 26 + equipRow + 40;
         invWindow = Window(canvasRt, "InventoryWindow", "인벤토리", new Vector2(-260, 0), new Vector2(w, h), () => Close(invWindow));
-        Txt(invWindow, "[I]/[ESC] 닫기 · 우클릭: 유물에 넣기 · 더블클릭: 장착 · 제목 줄을 끌어 이동", 14, TextAnchor.MiddleCenter, new Color(1, 1, 1, 0.45f),
+        Txt(invWindow, "[Tab]/[I]/[ESC] 닫기 · 우클릭: 유물에 넣기 · 더블클릭: 장착 · 제목 줄을 끌어 이동", 14, TextAnchor.MiddleCenter, new Color(1, 1, 1, 0.45f),
             new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 6), new Vector2(w - 20, 22));
 
         // 소지금 (그리드 아래)
@@ -358,13 +398,15 @@ public class GameUI : MonoBehaviour
         Txt(goldBar, "소지금", 18, TextAnchor.MiddleLeft, new Color(1, 1, 1, 0.6f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(w - pad * 2 - 20, 30));
 
         // 장비 칸
-        string[] equipNames = { "무기", "방어구", "장신구" };
-        equipSlots = new SlotView[3];
-        for (int i = 0; i < 3; i++)
+        // 화면 순서: 무기, 방패, 방어구, 장신구 (equipped 배열 번호와 다름)
+        string[] equipNames = { "무기", "방어구", "장신구", "방패" };
+        int[] screenPos = { 0, 2, 3, 1 };
+        equipSlots = new SlotView[4];
+        for (int i = 0; i < 4; i++)
         {
-            float x = pad + 40 + i * 100;
+            float x = pad + 40 + screenPos[i] * 80;
             equipSlots[i] = Slot(invWindow, SlotView.Kind.Equip, i, new Vector2(0, 1), new Vector2(x, -95), cell - 8);
-            Txt(invWindow, equipNames[i], 14, TextAnchor.UpperCenter, new Color(1, 1, 1, 0.55f), new Vector2(0, 1), new Vector2(0.5f, 1), new Vector2(x, -128), new Vector2(90, 20));
+            Txt(invWindow, equipNames[i], 14, TextAnchor.UpperCenter, new Color(1, 1, 1, 0.55f), new Vector2(0, 1), new Vector2(0.5f, 1), new Vector2(x, -128), new Vector2(78, 20));
         }
         Txt(invWindow, "장비", 18, TextAnchor.MiddleLeft, Accent, new Vector2(0, 1), new Vector2(0, 1), new Vector2(pad + 320, -80), new Vector2(120, 30));
 
@@ -445,52 +487,72 @@ public class GameUI : MonoBehaviour
         Txt(relicPanel, "[F1] 테스트 전리품", 14, TextAnchor.LowerCenter, new Color(1, 1, 1, 0.35f), new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 8), new Vector2(340, 20));
     }
 
-    // ───────── 층 선택 (던전 입장 시) ─────────
-    Button[] floorButtons;
-    Text[] floorLabels;
-    int floorChoice;
+    // ───────── 이동 안내 (W A S D를 한 번씩 다 누르면 사라짐) ─────────
+    public void ShowMoveHint() => StartCoroutine(MoveHintRoutine());
 
-    // 창을 열고 고를 때까지 기다린다. 고르면 층 번호, 닫으면 0
-    public IEnumerator ChooseFloor(System.Action<int> chosen)
+    IEnumerator MoveHintRoutine()
     {
-        var dm = DungeonManager.Instance;
-        for (int i = 0; i < floorButtons.Length; i++)
+        const float key = 54, gap = 8;
+        var hint = MakeRect("MoveHint", canvasRt, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0, -150), new Vector2(170 + 4 * key + 3 * gap + 30, key + 24));
+        Img(hint, PanelBg, false);
+        var group = hint.gameObject.AddComponent<CanvasGroup>();
+        group.blocksRaycasts = false;
+        var label = Txt(hint, "이동", 26, TextAnchor.MiddleCenter, Accent, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(16, 0), new Vector2(150, key));
+        label.fontStyle = FontStyle.Bold;
+
+        string[] names = { "W", "A", "S", "D" };
+        var boxes = new Image[4];
+        for (int i = 0; i < 4; i++)
         {
-            int f = i + 1;
-            bool open = f <= dm.UnlockedFloor, cleared = f <= dm.ClearedFloor;
-            floorButtons[i].interactable = open;
-            floorButtons[i].GetComponent<Image>().color =
-                !open ? new Color(0.28f, 0.28f, 0.3f) :
-                cleared ? new Color(0.25f, 0.45f, 0.32f) : new Color(0.55f, 0.3f, 0.8f);
-            string sub = !open ? "잠김" : cleared ? "클리어" : "도전";
-            floorLabels[i].text = $"{f}층\n<size=15>{sub}</size>";
-            floorLabels[i].color = open ? Color.white : new Color(1, 1, 1, 0.35f);
+            var b = MakeRect("Key_" + names[i], hint, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(170 + i * (key + gap), 0), new Vector2(key, key));
+            boxes[i] = Img(b, ButtonColor, false);
+            Txt(b, names[i], 28, TextAnchor.MiddleCenter, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(key, key)).fontStyle = FontStyle.Bold;
         }
-        floorChoice = 0;
-        Open(floorWindow);
-        yield return new WaitUntil(() => !floorWindow.gameObject.activeSelf);
-        chosen(floorChoice);
+
+        // 나타나기
+        for (float t = 0; t < 1f; t += Time.unscaledDeltaTime / 0.3f) { group.alpha = t; yield return null; }
+        group.alpha = 1;
+
+        var pressed = new bool[4];
+        var done = new Color(0.35f, 0.75f, 0.45f);
+        while (!(pressed[0] && pressed[1] && pressed[2] && pressed[3]))
+        {
+            var kb = Keyboard.current;
+            if (kb != null && !Paused)
+            {
+                var keys = new[] { kb.wKey, kb.aKey, kb.sKey, kb.dKey };
+                for (int i = 0; i < 4; i++)
+                    if (!pressed[i] && keys[i].isPressed) { pressed[i] = true; boxes[i].color = done; }
+            }
+            yield return null;
+        }
+
+        // 다 눌렀으면 잠깐 보여주고 사라진다
+        yield return new WaitForSecondsRealtime(0.5f);
+        for (float t = 1; t > 0; t -= Time.unscaledDeltaTime / 0.5f) { group.alpha = t; yield return null; }
+        Destroy(hint.gameObject);
     }
 
-    void BuildFloorSelect()
+    // ───────── 튜토리얼 창 (확인/ESC로 닫을 때까지 플레이어 정지) ─────────
+    RectTransform tutorialWindow;
+
+    public void ShowTutorial(string title, string body) => StartCoroutine(TutorialRoutine(title, body));
+
+    IEnumerator TutorialRoutine(string title, string body)
     {
-        const int cols = 5; const float bw = 110, bh = 84, gap = 14;
-        float w = cols * bw + (cols - 1) * gap + 48, h = 48 + 50 + 2 * bh + gap + 70;
-        floorWindow = Window(canvasRt, "FloorSelectWindow", "던전 입장 — 층 선택", Vector2.zero, new Vector2(w, h), () => Close(floorWindow));
-        Txt(floorWindow, "클리어한 층의 다음 층까지 도전할 수 있습니다", 17, TextAnchor.MiddleCenter, new Color(1, 1, 1, 0.6f),
-            new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -58), new Vector2(w - 40, 30));
-        floorButtons = new Button[DungeonManager.MaxFloor];
-        floorLabels = new Text[DungeonManager.MaxFloor];
-        for (int i = 0; i < floorButtons.Length; i++)
-        {
-            int f = i + 1, c = i % cols, r = i / cols;
-            var pos = new Vector2(24 + bw / 2 + c * (bw + gap), -98 - bh / 2 - r * (bh + gap));
-            var b = MakeButton(floorWindow, "", new Vector2(0, 1), pos, new Vector2(bw, bh), () => { floorChoice = f; Close(floorWindow); }, 26);
-            floorButtons[i] = b;
-            floorLabels[i] = b.GetComponentInChildren<Text>();
-        }
-        Txt(floorWindow, "[ESC] 취소", 14, TextAnchor.LowerCenter, new Color(1, 1, 1, 0.4f), new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 10), new Vector2(w - 40, 22));
-        floorWindow.gameObject.SetActive(false);
+        const float w = 620, h = 420;
+        if (tutorialWindow) Destroy(tutorialWindow.gameObject);
+        tutorialWindow = Window(canvasRt, "TutorialWindow", title, Vector2.zero, new Vector2(w, h), () => Close(tutorialWindow));
+        var t = Txt(tutorialWindow, body, 19, TextAnchor.UpperLeft, Color.white,
+            new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -68), new Vector2(w - 56, h - 150));
+        t.lineSpacing = 1.15f;
+        MakeButton(tutorialWindow, "확인", new Vector2(0.5f, 0), new Vector2(0, 42), new Vector2(160, 50), () => Close(tutorialWindow), 22);
+
+        var story = StoryDirector.Instance;
+        story.Lock(true);
+        Open(tutorialWindow);
+        yield return new WaitUntil(() => !tutorialWindow || !tutorialWindow.gameObject.activeSelf);
+        story.Lock(false);
     }
 
     void BuildPauseMenu()

@@ -17,7 +17,7 @@ public class PlayerStats : MonoBehaviour
 
     public int MaxHp => baseMaxHp + ItemDatabase.Power(Inventory.Instance?.Accessory);
     public int Attack => Inventory.Instance?.Weapon != null ? ItemDatabase.Power(Inventory.Instance.Weapon) : 1;
-    public int Defense => ItemDatabase.Power(Inventory.Instance?.Armor);
+    public int Defense => ItemDatabase.Power(Inventory.Instance?.Armor) + ItemDatabase.Power(Inventory.Instance?.Shield);
     public bool Dead => hp <= 0;
 
     void Awake()

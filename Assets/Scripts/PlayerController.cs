@@ -6,6 +6,7 @@ using UnityEngine.InputSystem;
 public class PlayerController : MonoBehaviour
 {
     public float moveSpeed = 6f;
+    public float runMultiplier = 1.7f;   // Shift 달리기 배율
     public float turnSpeed = 720f;
     public float gravity = -20f;
     public bool canMove = true;
@@ -32,7 +33,9 @@ public class PlayerController : MonoBehaviour
         if (move.sqrMagnitude > 0.001f)
             transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(move), turnSpeed * Time.deltaTime);
 
+        // Shift: 달리기
+        float speed = moveSpeed * (canMove && kb != null && kb.shiftKey.isPressed ? runMultiplier : 1f);
         vy = cc.isGrounded ? -1f : vy + gravity * Time.deltaTime;
-        cc.Move((move * moveSpeed + Vector3.up * vy) * Time.deltaTime);
+        cc.Move((move * speed + Vector3.up * vy) * Time.deltaTime);
     }
 }

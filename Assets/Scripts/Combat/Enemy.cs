@@ -30,6 +30,9 @@ public class Enemy : MonoBehaviour
             color = new Color(0.4f, 0.28f, 0.5f), drops = new[] { ("bat_wing", 1f), ("mana_shard", 0.08f) } },
         ["golem"] = new EnemyDef { id = "golem", name = "골렘", hp = 80, damage = 8, speed = 1.8f, scale = 2f, windup = 0.8f, attackRange = 2.2f, boss = true,
             color = new Color(0.6f, 0.45f, 0.3f), drops = new[] { ("golem_core", 1f), ("golem_core", 1f), ("mana_shard", 1f), ("mana_shard", 0.6f), ("gold_pouch", 1f) } },
+        // 1층 최종 보스 (분기 길의 마지막 분기점)
+        ["ancient_golem"] = new EnemyDef { id = "ancient_golem", name = "고대 골렘", hp = 220, damage = 12, speed = 2.2f, scale = 2.6f, windup = 0.7f, attackRange = 2.7f, boss = true,
+            color = new Color(0.45f, 0.35f, 0.58f), drops = new[] { ("golem_core", 1f), ("golem_core", 1f), ("mana_shard", 1f), ("mana_shard", 1f), ("gold_pouch", 1f), ("gold_pouch", 0.5f) } },
     };
 
     public EnemyDef def;

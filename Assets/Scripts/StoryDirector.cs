@@ -21,6 +21,10 @@ public class StoryDirector : MonoBehaviour
     public Transform devicePlaceSpot; // 집 안 탁자 위
     public Transform guard;
     public Transform guardMoveTo;
+    public Transform homeInsidePoint;  // 집 안 (문 앞)
+    public Transform homeOutsidePoint; // 집 밖 (문 앞)
+    public Transform shopInsidePoint;  // 무기점 안 (문 앞)
+    public Transform shopOutsidePoint; // 무기점 밖 (문 앞)
 
     [Header("State")]
     public int gold = 50;
@@ -33,6 +37,11 @@ public class StoryDirector : MonoBehaviour
     readonly Queue<Line> lines = new Queue<Line>();
     Line current;
     bool inDialogue, busy, enteredDungeonOnce;
+    public bool InDialogue => inDialogue;
+    int deaths;
+    bool leftHomeWithRelic;   // 검을 만든 뒤 처음 집을 나설 때 혼잣말 컷신을 봤는지
+    bool heardPaper, gotPaper;   // 분수대 소녀에게 종이 이야기를 들었는지 / 사탕과 바꿔 받았는지
+    bool metSmithWithSword;
     string objective = "";
     Interactable nearest;
     Transform sword;
@@ -52,6 +61,7 @@ public class StoryDirector : MonoBehaviour
     void Start()
     {
         deviceScale = device.localScale;
+        Inventory.Instance.Add(ItemDatabase.Get("sugarcane"), Grade.Common, 3); // 시작 소지품: 50G + 사탕수수 3개
         Relic.Instance.Crafted += s => StartCoroutine(CraftFx(s));
         StartCoroutine(IntroSequence());
     }
@@ -82,17 +92,27 @@ public class StoryDirector : MonoBehaviour
             L(Narr, "던전이 있는 작은 마을."),
             L(Narr, "이 마을에 사는 주인공은... 평범하다."),
             L(Narr, "돈도 없고, 던전에 들어갈 능력도 없다."),
-            L(Me, "남은 돈은 50G... 검이라도 한 자루 사서 던전에서 돈을 벌어보자."));
+            L(Me, "가진 거라곤 50G와 사탕수수 3개..."),
+            L(Me, "검이라도 한 자루 사서 던전에서 돈을 벌어보자."));
         stage = Stage.FindSword;
         objective = "검을 구하자  (무기점 / 고물상)";
         busy = false;
+        GameUI.Instance.ShowMoveHint();
     }
 
     void Interact(string id)
     {
         switch (id)
         {
-            case "weaponshop":
+            case "weaponshop": // 무기점 문 → 안으로
+                StartCoroutine(MovePlayer(shopInsidePoint));
+                break;
+
+            case "shop_exit":
+                StartCoroutine(MovePlayer(shopOutsidePoint));
+                break;
+
+            case "smith": // 무기점 주인: 검을 얻은 뒤부터 구매/판매/강화/제작
                 if (stage == Stage.FindSword)
                 {
                     StartCoroutine(Run(Say(
@@ -102,9 +122,13 @@ public class StoryDirector : MonoBehaviour
                         () => objective = "고물상에서 검을 찾아보자"));
                 }
                 else if (stage == Stage.GoToDungeon)
-                    StartCoroutine(Run(Say(L("무기점 주인", "자네, 그 검은 어디서 났나? 꽤 쓸만해 보이는데."))));
+                    StartCoroutine(SmithShop());
                 else
                     StartCoroutine(Run(Say(L("무기점 주인", "돈이 생기면 다시 오게."))));
+                break;
+
+            case "farm":
+                StartCoroutine(Run(Say(L(Me, "집 앞의 작은 밭이다. 지금은 아무것도 심겨 있지 않다."))));
                 break;
 
             case "junkshop":
@@ -112,9 +136,58 @@ public class StoryDirector : MonoBehaviour
                 else StartCoroutine(Run(Say(L("고물상 주인", "또 왔나? 이제 거지한테 팔 건 없어."))));
                 break;
 
-            case "home":
+            case "home_door": // 집 밖 문 → 집 안 (물건을 들고 처음 들어오면 컷신)
+                if (stage == Stage.GoHome) StartCoroutine(HomeCutscene());
+                else StartCoroutine(MovePlayer(homeInsidePoint));
+                break;
+
+            case "home_exit": // 집 안 문 → 집 밖
+                if (stage == Stage.GoToDungeon && !leftHomeWithRelic) StartCoroutine(LeaveHomeCutscene());
+                else
+                    StartCoroutine(MovePlayer(homeOutsidePoint, () =>
+                    {
+                        if (stage == Stage.GoHome) objective = "집으로 돌아가 물건을 살펴보자";
+                    }));
+                break;
+
+            case "home": // 집 안 탁자
                 if (stage == Stage.GoHome) StartCoroutine(CraftSequence());
-                else StartCoroutine(Run(Say(L(Me, "낡았지만 정든 내 집이다."))));
+                else if (stage == Stage.GoToDungeon) StartCoroutine(Run(Say(L(Me, "낡은 탁자다. 이 위에서 유물이 처음으로 검을 토해냈지."))));
+                else StartCoroutine(Run(Say(L(Me, "낡았지만 정든 내 집이다. 탁자 위엔 아무것도 없다."))));
+                break;
+
+            case "bed":
+                StartCoroutine(Run(Say(L(Me, "삐걱거리는 침대다. ...지금은 잘 때가 아니야."))));
+                break;
+
+            case "nun":
+                if (deaths == 0)
+                    StartCoroutine(Run(Say(
+                        L("수녀", "어서 오세요. 던전에서 쓰러진 분들은 이곳으로 모셔 와 치료해 드린답니다."),
+                        L("수녀", "부디 그럴 일이 없기를 기도할게요."))));
+                else
+                    StartCoroutine(Run(Say(L("수녀", "몸은 좀 괜찮으세요? 쓰러지면 언제든 제가 모셔 올게요."))));
+                break;
+
+            case "kid_a":
+                StartCoroutine(Run(Say(L("소년", "나도 크면 던전에 들어가서 보스를 잡을 거야!"))));
+                break;
+
+            case "kid_b":
+                if (!gotPaper) StartCoroutine(Run(GirlPaperTalk()));
+                else if (!Relic.Instance.oddsKnown)
+                    StartCoroutine(Run(Say(L("소녀", "그 종이 읽었어? 무슨 내용이야? 보물 지도야?"))));
+                else
+                    StartCoroutine(Run(Say(
+                        L("소녀", "분수에 동전을 던지면 소원이 이뤄진대!"),
+                        L(Me, "(...던질 동전이 없다.)"))));
+                break;
+
+            case "kid_c":
+                if (stage == Stage.Intro || stage == Stage.FindSword)
+                    StartCoroutine(Run(Say(L("꼬마", "술래잡기 할 사람~? ...너무 느려 보여서 안 끼워 줄래!"))));
+                else
+                    StartCoroutine(Run(Say(L("꼬마", "등에 멘 거 뭐야? 고물 같아! 히히."))));
                 break;
 
             case "dungeon":
@@ -167,6 +240,78 @@ public class StoryDirector : MonoBehaviour
         busy = false;
     }
 
+    // 물건을 들고 처음 집에 들어오면: 자동으로 탁자 앞까지 걸어가 물건을 올려놓는다
+    IEnumerator HomeCutscene()
+    {
+        busy = true;
+        yield return MovePlayer(homeInsidePoint);
+        busy = true;
+        objective = "";
+        var room = devicePlaceSpot.parent;
+        yield return WalkTo(room.TransformPoint(new Vector3(2f, 0, -1.0f)));
+        yield return Face(room.forward);
+        yield return CraftSequence();
+    }
+
+    // 컷신용: 주인공을 목표 지점까지 걷게 한다
+    IEnumerator WalkTo(Vector3 target, float speed = 3.2f)
+    {
+        var cc = player.GetComponent<CharacterController>();
+        for (float timeout = 0; timeout < 5f; timeout += Time.deltaTime)
+        {
+            var d = target - player.transform.position; d.y = 0;
+            if (d.magnitude < 0.08f) break;
+            player.transform.rotation = Quaternion.Slerp(player.transform.rotation, Quaternion.LookRotation(d), Time.deltaTime * 12f);
+            cc.Move(d.normalized * Mathf.Min(speed * Time.deltaTime, d.magnitude) + Vector3.down * 0.01f);
+            yield return null;
+        }
+    }
+
+    IEnumerator Face(Vector3 dir, float dur = 0.2f)
+    {
+        dir.y = 0;
+        var q0 = player.transform.rotation; var q1 = Quaternion.LookRotation(dir);
+        for (float t = 0; t < 1f; t += Time.deltaTime / dur)
+        {
+            player.transform.rotation = Quaternion.Slerp(q0, q1, t);
+            yield return null;
+        }
+        player.transform.rotation = q1;
+    }
+
+    // 검이 스쳐 날아갈 때 깜짝 놀라 뒤로 펄쩍 뛰며 덜덜 떤다
+    IEnumerator Flinch(Vector3 swordDir)
+    {
+        var tr = player.transform;
+        var body = tr.Find("Body");
+        var cc = player.GetComponent<CharacterController>();
+        FloatText(tr.position + Vector3.up * 2.4f, "!!", new Color(1f, 0.4f, 0.3f), 1.6f);
+        var away = -tr.forward; away.y = 0; away.Normalize();
+        Vector3 bodyBase = body ? body.localPosition : Vector3.zero;
+        for (float t = 0; t < 1f; t += Time.deltaTime / 0.25f)
+        {
+            cc.Move(away * 2.4f * Time.deltaTime);
+            if (body) body.localPosition = bodyBase + Vector3.up * Mathf.Sin(t * Mathf.PI) * 0.5f;
+            yield return null;
+        }
+        for (float t = 0; t < 1.2f; t += Time.deltaTime)
+        {
+            if (body) body.localPosition = bodyBase + new Vector3(Mathf.Sin(t * 80f) * 0.06f * (1.2f - t), 0, 0);
+            yield return null;
+        }
+        if (body) body.localPosition = bodyBase;
+    }
+
+    // 잠깐 떠 있는 글자 (효과음 대신)
+    static void FloatText(Vector3 pos, string text, Color color, float life)
+    {
+        var go = new GameObject("FX_Text");
+        go.transform.position = pos;
+        var wl = go.AddComponent<WorldLabel>();
+        wl.text = text; wl.height = 0f; wl.color = color;
+        Destroy(go, life);
+    }
+
     IEnumerator CraftSequence()
     {
         busy = true;
@@ -179,13 +324,14 @@ public class StoryDirector : MonoBehaviour
 
         yield return Say(
             L(Me, "대체 뭐에 쓰는 물건이지..."),
-            L(Me, "주머니에 남은 건... 고물상 바닥에서 주운 녹슨 못 하나."),
-            L(Narr, "(녹슨 못을 입구에 넣어보았다.)"));
+            L(Me, "넣을 만한 거라곤... 부엌에 굴러다니는 낡은 냄비 정도인가."),
+            L(Narr, "(낡은 냄비를 입구에 넣어보았다.)"));
 
-        // 못 투입
-        var nail = Dummy(PrimitiveType.Cylinder, player.transform.position + Vector3.up * 1.2f, new Vector3(0.08f, 0.2f, 0.08f), new Color(0.45f, 0.3f, 0.2f));
-        yield return MoveTo(nail.transform, deviceInput.position, nail.transform.localScale * 0.5f, 0.6f, local: false);
-        Destroy(nail);
+        // 냄비 투입 (손잡이 달린 납작한 원통)
+        var pot = Dummy(PrimitiveType.Cylinder, player.transform.position + Vector3.up * 1.2f, new Vector3(0.4f, 0.13f, 0.4f), new Color(0.32f, 0.32f, 0.36f));
+        Dummy(PrimitiveType.Cube, new Vector3(0.75f, 0.3f, 0), new Vector3(0.6f, 0.4f, 0.25f), new Color(0.2f, 0.15f, 0.1f), pot.transform);
+        yield return MoveTo(pot.transform, deviceInput.position, pot.transform.localScale * 0.3f, 0.6f, local: false);
+        Destroy(pot);
 
         // 물건이 흔들리며 빛남
         var basePos = device.position;
@@ -197,30 +343,63 @@ public class StoryDirector : MonoBehaviour
         }
         device.position = basePos;
 
-        // 검이 튀어나옴
-        sword = MakeSword().transform;
+        // 검이 "슉" 하고 튀어나와 벽에 박힌다
+        Vector3 dir = deviceOutput.forward; dir.y = 0; dir.Normalize();
         Vector3 from = deviceOutput.position;
-        Vector3 to = from + deviceOutput.forward * 2.5f;
-        to.y = 0.15f;
-        if (deviceLight) deviceLight.intensity = 30f;
-        for (float t = 0; t < 1f; t += Time.deltaTime / 0.7f)
+        Vector3 hitPoint = from + dir * 3f;
+        float nearest = float.MaxValue;
+        foreach (var h in Physics.RaycastAll(from, dir, 20f, ~0, QueryTriggerInteraction.Ignore))
         {
-            sword.position = Vector3.Lerp(from, to, t) + Vector3.up * Mathf.Sin(t * Mathf.PI) * 2.5f;
-            sword.rotation = Quaternion.Euler(t * 720f, 0, 0);
-            if (deviceLight) deviceLight.intensity = Mathf.Lerp(30f, 2f, t);
+            if (h.transform.IsChildOf(device) || h.transform.IsChildOf(player.transform)) continue;
+            if (h.distance < nearest) { nearest = h.distance; hitPoint = h.point; }
+        }
+        const float bladeTip = 1.05f, embed = 0.35f; // 검 끝(로컬 z) / 벽에 박히는 깊이
+        Vector3 stuckPos = hitPoint - dir * (bladeTip - embed);
+        Quaternion stuckRot = Quaternion.LookRotation(dir, Vector3.up) * Quaternion.Euler(0, 0, 90);
+
+        sword = MakeSword().transform;
+        sword.rotation = stuckRot;
+        if (deviceLight) deviceLight.intensity = 30f;
+        FloatText(Vector3.Lerp(from, stuckPos, 0.5f) + Vector3.up * 0.6f, "슉—!", Color.white, 0.8f);
+        StartCoroutine(Flinch(dir));
+        for (float t = 0; t < 1f; t += Time.deltaTime / 0.12f)
+        {
+            sword.position = Vector3.Lerp(from, stuckPos, t);
             yield return null;
         }
-        sword.position = to;
-        sword.rotation = Quaternion.Euler(90, 30, 0);
+        sword.position = stuckPos;
+        FloatText(hitPoint + Vector3.up * 0.4f, "푹!", new Color(1f, 0.85f, 0.4f), 1f);
+        if (deviceLight) deviceLight.intensity = 2f;
         corePulse = 0.3f;
-        cam.focus = sword;
+
+        // 박힌 검이 부르르 떤다
+        for (float t = 0; t < 0.7f; t += Time.deltaTime)
+        {
+            float a = Mathf.Sin(t * 70f) * 9f * (1f - t / 0.7f);
+            sword.rotation = stuckRot * Quaternion.Euler(a, 0, 0);
+            yield return null;
+        }
+        sword.rotation = stuckRot;
 
         yield return Say(
+            L(Me, "히이이익?!"),
+            L(Me, "주..죽을 뻔했잖아?!"),
+            L(Narr, "(벽에 검 한 자루가 깊숙이 박혀 부르르 떨고 있다.)", () => cam.focus = sword),
             L(Me, "거, 검이... 튀어나왔다?!"),
             L(Me, "넣은 것과 전혀 다른 게 나오는 물건...?"),
             L(Me, "이건 평범한 고물이 아니야... '유물'이다!"),
             L(Me, "마물의 전리품이나 돈을 넣으면... 무기, 방어구, 장신구 같은 게 나올지도 몰라!"),
             L(Me, "이거라면... 던전에 갈 수 있어!"));
+
+        // 벽으로 걸어가 검을 뽑는다
+        yield return WalkTo(hitPoint - dir * 1.7f);
+        yield return Face(dir);
+        yield return Say(L(Narr, "(끄응... 벽에 박힌 검을 힘껏 뽑아냈다!)"));
+        for (float t = 0; t < 0.4f; t += Time.deltaTime)
+        {
+            sword.position = stuckPos - dir * (t / 0.4f) * 0.4f + UnityEngine.Random.insideUnitSphere * 0.03f;
+            yield return null;
+        }
 
         // 검 장착
         sword.SetParent(player.transform, true);
@@ -239,7 +418,7 @@ public class StoryDirector : MonoBehaviour
         yield return Say(
             L(Me, "이 유물만 있으면, 던전 안에서도 바로바로 장비를 만들어낼 수 있겠어."),
             L(Narr, "(화면 오른쪽에 [유물] 메뉴가 열렸다.)"),
-            L(Narr, "([I] 키로 인벤토리를 열고, 아이템을 유물의 흡입구로 끌어다 넣은 뒤 [생성]을 누르면 새 아이템이 나온다.)"));
+            L(Narr, "([Tab] 키로 인벤토리와 유물 창을 한 번에 열고, 아이템을 유물의 흡입구로 끌어다 넣은 뒤 [생성]을 누르면 새 아이템이 나온다.)"));
 
         stage = Stage.GoToDungeon;
         objective = "마을 북쪽의 던전으로 향하자";
@@ -247,10 +426,11 @@ public class StoryDirector : MonoBehaviour
         busy = false;
     }
 
-    IEnumerator EnterDungeonSequence()
+    IEnumerator EnterDungeonSequence(bool skipTalk = false)
     {
         busy = true;
-        if (!enteredDungeonOnce)
+        if (skipTalk) { }
+        else if (!enteredDungeonOnce)
             yield return Say(
                 L("경비병", "신입인가? 행운을 비네."),
                 L(Narr, "던전 깊은 곳에서 마물의 기척이 느껴진다."),
@@ -260,15 +440,151 @@ public class StoryDirector : MonoBehaviour
             yield return Say(L("경비병", "또 가나? 무리하지 말게."));
         enteredDungeonOnce = true;
 
-        // 층 선택 (닫으면 입장 취소)
-        int floor = 0;
-        yield return GameUI.Instance.ChooseFloor(f => floor = f);
         busy = false;
-        if (floor <= 0) yield break;
-        yield return DungeonManager.Instance.Enter(floor);
+        yield return DungeonManager.Instance.Enter();
+    }
+
+    // 테스트용 [F4]: 프롤로그를 건너뛰고(검·유물 획득 상태로) 바로 던전 입장
+    void SkipToDungeon()
+    {
+        StopAllCoroutines();
+        lines.Clear();
+        inDialogue = false;
+        cam.focus = null;
+
+        if (stage != Stage.GoToDungeon)
+        {
+            gold = 0;
+            corePulse = 0.3f;
+            device.SetParent(player.transform, true);
+            device.localPosition = new Vector3(0, 1.4f, -0.55f);
+            device.localRotation = Quaternion.identity;
+            device.localScale = deviceScale * 0.45f;
+            var label = device.GetComponent<WorldLabel>();
+            if (label) label.text = "";
+
+            if (sword) Destroy(sword.gameObject);
+            sword = MakeSword().transform;
+            sword.SetParent(player.transform, false);
+            sword.localPosition = new Vector3(0.45f, 0.9f, 0.3f);
+            sword.localRotation = Quaternion.Euler(70, 0, 0);
+            if (Inventory.Instance.Weapon == null) Inventory.Instance.EquipNew(ItemDatabase.Get("short_sword"));
+            if (!Relic.Instance.unlocked) Relic.Instance.Unlock();
+
+            if (guard) guard.position = guardMoveTo.position;
+            stage = Stage.GoToDungeon;
+            objective = "마을 북쪽의 던전으로 향하자";
+        }
+        enteredDungeonOnce = true;
+        GameUI.Instance.Toast("[F4] 프롤로그 건너뛰기", new Color(0.8f, 0.8f, 1f));
+        StartCoroutine(EnterDungeonSequence(skipTalk: true));
+    }
+
+    IEnumerator SmithShop()
+    {
+        busy = true;
+        if (!metSmithWithSword)
+            yield return Say(
+                L("무기점 주인", "자네, 그 검은 어디서 났나? 꽤 쓸만해 보이는데."),
+                L("무기점 주인", "뭐, 상관없지. 사고, 팔고, 강화하고, 만들고... 필요한 게 있으면 말하게."));
+        else
+            yield return Say(L("무기점 주인", "어서 오게. 오늘은 뭘 도와줄까?"));
+        metSmithWithSword = true;
+        yield return ShopUI.Instance.Run();
+        busy = false;
+    }
+
+    // 집 문 출입: 페이드 후 순간이동
+    // 검을 만든 뒤 처음 집을 나설 때: 문 앞에 서서 등에 멘 유물을 돌아보며 혼잣말
+    IEnumerator LeaveHomeCutscene()
+    {
+        leftHomeWithRelic = true;
+        yield return MovePlayer(homeOutsidePoint);
+        busy = true;
+        player.canMove = false;
+        yield return new WaitForSeconds(0.3f);
+        // 뒤(등에 멘 유물) 쪽을 한 번 돌아봤다가 다시 앞을 본다
+        var fwd = player.transform.forward;
+        yield return Face(-fwd, 0.35f);
+        FloatText(player.transform.position + Vector3.up * 2.4f, "?", new Color(1f, 0.9f, 0.4f), 1.2f);
+        yield return new WaitForSeconds(0.5f);
+        yield return Face(fwd, 0.3f);
+        yield return Say(
+            L(Me, "그나저나... 아무거나 넣어도 괜찮은 걸까?"),
+            L(Me, "사용법이 궁금한걸."));
+        busy = false;
+    }
+
+    IEnumerator MovePlayer(Transform to, Action then = null)
+    {
+        busy = true;
+        yield return GameUI.Instance.Fade(1f, 0.25f);
+        DungeonManager.Instance.Teleport(to.position, to.rotation);
+        then?.Invoke();
+        yield return GameUI.Instance.Fade(0f, 0.25f);
+        busy = false;
+    }
+
+    // 던전에서 죽은 뒤 수도원 앞에서 깨어났을 때 (DungeonManager가 호출)
+    public void OnRevived()
+    {
+        deaths++;
+        if (deaths == 1)
+            StartCoroutine(Run(Say(
+                L("수녀", "정신이 드세요? 던전 입구에 쓰러져 계신 걸 모셔 왔어요."),
+                L("수녀", "상처는 치료해 두었어요. 신의 가호가 함께하길."),
+                L(Me, "(...살았다.)"))));
+        else
+            StartCoroutine(Run(Say(L("수녀", "또 오셨네요... 부디 무리하지 마세요."))));
     }
 
     // ───────── 대화 ─────────
+    // 분수대 소녀: 고물상 쪽에서 날아온 읽을 수 없는 종이를 갖고 있다.
+    // 사탕과 바꿔 준다 (사탕 = 유물에 사탕수수 3개). 종이를 유물에 넣으면 확률표가 된다.
+    IEnumerator GirlPaperTalk()
+    {
+        var inv = Inventory.Instance;
+        var candy = ItemDatabase.Get("candy");
+        if (!heardPaper)
+        {
+            heardPaper = true;
+            yield return Say(
+                L("소녀", "있잖아, 아까 고물상 쪽에서 종이 한 장이 바람에 휙 날아왔어!"),
+                L("소녀", "이상한 글씨가 잔뜩 써 있는데... 꼬불꼬불해서 하나도 못 읽겠어."),
+                L(Me, "(처음 보는 문자다. 나도 전혀 못 읽겠다.)"),
+                L(Me, "(...왠지 이 종이가 필요할 것 같다.)"),
+                L("소녀", "갖고 싶어? 음~ 그럼 사탕이랑 바꿔 줄게!"),
+                L(Me, "(사탕이라... 가진 거라곤 사탕수수 3개뿐인데.)"));
+            if (Relic.Instance.unlocked && inv.CountOf(candy) == 0)
+                yield return Say(L(Me, "(...이 유물에 사탕수수를 넣어 보면 어떨까?)"));
+            if (inv.CountOf(candy) == 0) yield break;
+        }
+        if (inv.CountOf(candy) == 0)
+        {
+            yield return Say(L("소녀", "사탕 가져오면 종이 줄게~ 약속!"));
+            yield break;
+        }
+        yield return Say(L("소녀", "와아, 사탕이다! 약속대로 이 종이 줄게!"));
+        inv.Remove(candy, 1);
+        if (!inv.Add(ItemDatabase.Get("odd_paper"), Grade.Common, 1))
+        {
+            inv.Add(candy, Grade.Common, 1);
+            yield return Say(L(Me, "(가방이 꽉 찼다. 자리를 비우고 다시 오자.)"));
+            yield break;
+        }
+        gotPaper = true;
+        GameUI.Instance.Toast("읽을 수 없는 종이를 얻었다", new Color(0.93f, 0.86f, 0.66f));
+        if (Relic.Instance.unlocked)
+            yield return Say(
+                L(Me, "(...처음 보는 문자다. 전혀 읽을 수 없다.)"),
+                L(Me, "(어? 등에 멘 유물이 종이에 반응해서 웅웅거린다...?)"),
+                L(Me, "(유물에 한번 넣어 볼까?)"));
+        else
+            yield return Say(
+                L(Me, "(...처음 보는 문자다. 전혀 읽을 수 없다.)"),
+                L(Me, "(일단 챙겨 두자.)"));
+    }
+
     IEnumerator Say(params Line[] ls)
     {
         foreach (var l in ls) lines.Enqueue(l);
@@ -295,8 +611,48 @@ public class StoryDirector : MonoBehaviour
         else inDialogue = false;
     }
 
+    // 머리 위 표시 (퀘스트 ?/!, "대화 [F]")는 이름표와 같은 아래쪽 캔버스에 그려서
+    // 체력바·유물 창·인벤토리 같은 UI가 항상 위에 오게 한다.
+    WorldLabel promptLabel, questLabel;
+
+    WorldLabel MakeMarker(string name, int size, Color color, bool box, bool outline)
+    {
+        var go = new GameObject(name);
+        var wl = go.AddComponent<WorldLabel>();
+        wl.fontSize = size; wl.color = color; wl.background = box; wl.outline = outline;
+        wl.height = 0f; wl.maxDistance = 60f; wl.text = "";
+        return wl;
+    }
+
+    void UpdateMarkers()
+    {
+        if (!promptLabel)
+        {
+            promptLabel = MakeMarker("PromptMarker", 26, Color.white, true, false);
+            questLabel = MakeMarker("QuestMarker", 64, new Color(1f, 0.85f, 0.15f), false, true);
+        }
+
+        // 상호작용 안내: 가장 가까운 물체 머리 위에 "대화 [F]"
+        bool showPrompt = nearest && !inDialogue && !busy && !GameUI.Paused && !(GameUI.Instance && GameUI.Instance.AnyWindowOpen) && !(DungeonManager.Instance && DungeonManager.Instance.Gathering);
+        promptLabel.text = showPrompt ? $"{nearest.Verb}  <color=#ffd34d>[F]</color>" : "";
+        if (showPrompt) promptLabel.transform.position = nearest.LabelPosition + Vector3.up * 0.3f;
+
+        // 분수대 소녀 퀘스트 표시 (집에서 검을 만든 뒤부터):
+        //   "?" = 아직 종이 이야기를 안 들음 / "!" = 사탕을 갖고 있어 교환(완료) 가능
+        string mark = "";
+        if (stage == Stage.GoToDungeon && !gotPaper)
+        {
+            if (Inventory.Instance.CountOf(ItemDatabase.Get("candy")) > 0) mark = "!";
+            else if (!heardPaper) mark = "?";
+        }
+        var girl = mark != "" ? Interactable.All.Find(x => x.id == "kid_b") : null;
+        questLabel.text = girl ? mark : "";
+        if (girl) questLabel.transform.position = girl.LabelPosition + Vector3.up * (1.1f + Mathf.Sin(Time.time * 4f) * 0.15f);
+    }
+
     void Update()
     {
+        UpdateMarkers();
         if (GameUI.Paused) return;
         player.canMove = !busy && !inDialogue;
 
@@ -310,9 +666,17 @@ public class StoryDirector : MonoBehaviour
         var kb = Keyboard.current;
         if (kb == null) return;
 
+        // [F4] 테스트용 스킵: 마을에 있고, 던전 입장 중(층 선택 등)이 아닐 때
+        var dm = DungeonManager.Instance;
+        if (kb.f4Key.wasPressedThisFrame && dm && !dm.InDungeon && !dm.Transitioning && !(busy && stage == Stage.GoToDungeon))
+        {
+            SkipToDungeon();
+            return;
+        }
+
         if (inDialogue)
         {
-            if (kb.spaceKey.wasPressedThisFrame || kb.eKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame) Next();
+            if (kb.spaceKey.wasPressedThisFrame || kb.fKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame) Next();
             return;
         }
 
@@ -325,7 +689,8 @@ public class StoryDirector : MonoBehaviour
             var d = Vector3.Distance(Flat(it.transform.position), Flat(player.transform.position));
             if (d < it.radius && d < best) { best = d; nearest = it; }
         }
-        if (nearest && kb.eKey.wasPressedThisFrame) Interact(nearest.id);
+        bool farming = LootWindow.IsOpen || (DungeonManager.Instance && DungeonManager.Instance.Gathering);
+        if (nearest && !farming && kb.fKey.wasPressedThisFrame) Interact(nearest.id);
     }
 
     // ───────── 유틸 ─────────
@@ -366,6 +731,7 @@ public class StoryDirector : MonoBehaviour
     }
 
     // ───────── 임시 UI ─────────
+    // 목표 바와 대화창만 OnGUI로 그린다 (머리 위 표시는 UpdateMarkers)
     void OnGUI()
     {
         // OnGUI는 uGUI보다 위에 그려지므로 일시정지 메뉴를 가리지 않게 숨긴다
@@ -390,14 +756,6 @@ public class StoryDirector : MonoBehaviour
             GUI.Label(new Rect(r.x, r.y + fs * 0.3f, r.width, r.height), "▶ " + objective, new GUIStyle(hudStyle) { alignment = TextAnchor.UpperCenter });
         }
 
-        // 상호작용 안내
-        if (nearest && !inDialogue)
-        {
-            var r = new Rect(W / 2 - fs * 8, H * 0.72f, fs * 16, fs * 1.8f);
-            GUI.Box(r, GUIContent.none);
-            GUI.Label(new Rect(r.x, r.y + fs * 0.3f, r.width, r.height), $"[E] {nearest.prompt}", new GUIStyle(hudStyle) { alignment = TextAnchor.UpperCenter });
-        }
-
         // 대화창
         if (inDialogue)
         {
@@ -410,7 +768,7 @@ public class StoryDirector : MonoBehaviour
                 y += fs * 1.6f;
             }
             GUI.Label(new Rect(r.x + fs, y, r.width - fs * 2, r.height - (y - r.y)), current.text, textStyle);
-            GUI.Label(new Rect(r.xMax - fs * 7, r.yMax - fs * 1.8f, fs * 7, fs * 1.5f), "▼ Space", textStyle);
+            GUI.Label(new Rect(r.xMax - fs * 9, r.yMax - fs * 1.8f, fs * 9, fs * 1.5f), "▼ Space / F", textStyle);
         }
     }
 }

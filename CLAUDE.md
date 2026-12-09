@@ -23,7 +23,7 @@
 ### 주요 스크립트 (`Assets/Scripts`)
 - `StoryDirector.cs` — 스토리 단계, 대사(`Say`/`L`), NPC 상호작용(`Interact(id)`), 소지금(`gold`)
 - `Items/ItemDatabase.cs` — 아이템 정의, 등급, 능력치 공식 / `Inventory.cs` / `Relic.cs`(합성 확률)
-- `Dungeon/DungeonManager.cs` — 층 생성(5x5, 10층), 방 이동, 포털, 층 해금(`UnlockedFloor`, `ClearedFloor`)
+- `Dungeon/DungeonManager.cs` — 층 생성(4x4, 10층), 방 이동, 포털, 층 해금(`UnlockedFloor`, `ClearedFloor`)
 - `Dungeon/RoomController.cs` — 방 프리팹 루트, 4방향 문(`doors[0..3]` = 북/동/남/서), 출구 판정은 **현재 방에서만**
 - `Combat/` — `PlayerStats`, `PlayerCombat`, `Enemy`(층 배율 `mult`), `ItemPickup`
 - `UI/` — `GameUI`, `MinimapUI`, `SlotView`, `TitleScreen`, `UIKit`
